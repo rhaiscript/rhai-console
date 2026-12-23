@@ -18,6 +18,7 @@ You can find the [crates.io listing here](https://crates.io/crates/rhai-console)
 
 - Interactive REPL with multi-line input and history
 - Tab completion for module namespaces, registered functions (with signatures), and in-scope variables
+- Optional persistent history, scope commands, and custom REPL commands, prompts, and completions
 - Run `.rhai` scripts from disk with positional args injected as an `args` array
 - Back traces pointing into the source for runtime error
 - Renders your application's logs in the console, above the prompt, using your own logging setup and format
@@ -66,6 +67,34 @@ pub fn register(m: &mut Module, svc: Services) {
 }
 ```
 
+## Engine configuration
+
+Use `Console::new_with_engine` to supply a customized engine for the REPL and script runner:
+
+```rust
+let mut engine = rhai_console::rhai::Engine::new();
+engine.register_fn("answer", || 42_i64);
+
+Console::new_with_engine(services, engine)
+    .module("products", modules::products::register)
+    .run()?;
+```
+
+`Console::new` creates an engine with `Engine::new`. The console does not set additional limits;
+configure them on a custom engine before passing it to `Console::new_with_engine`. For example,
+when Rhai's `unchecked` feature is **not** enabled:
+
+```rust
+engine.set_max_expr_depths(64, 32);
+engine.set_max_call_levels(64);
+engine.set_max_operations(1_000_000);
+```
+
+These limit APIs are unavailable with Rhai's `unchecked` feature, so the console cannot apply
+them unconditionally. The console registers its modules and `help()` function even on a supplied
+engine. Functions and modules registered directly on the engine are not included in generated
+help or tab completion; use `module` for registrations that should appear there.
+
 ## Running
 
 Without arguments, you get an interactive REPL:
@@ -78,6 +107,14 @@ $ my-app-repl
 Tab completes module namespaces, functions (with their signatures), and variables in scope:
 
 ![Tab completion listing the functions in the math module with their signatures](docs/screenshots/completion.png)
+
+Global functions such as `help()` are suggested after you begin typing their names.
+
+The available-modules listing in `:help` and `help()` shows each registered function name
+once, plus custom type names marked with `type`. Property accessors, indexers and operators
+are omitted, as are globally exposed methods with a custom `&mut` receiver when parameter type
+metadata is available. Internal functions and functions without type metadata remain listed.
+Tab completion still shows function signatures.
 
 Pass a path to run a script instead:
 
@@ -100,6 +137,48 @@ By convention, commit `.rhai` files to a `scripts/` dir in your repo. They will 
 When a script fails, the error comes with a traceback through each function call, pointing at the source line:
 
 ![A script run that fails with a traceback through validate() and checkout()](docs/screenshots/traceback.png)
+
+## REPL customization
+
+`:vars` lists variables and constants in scope; `:clear` removes them all. `:quit` (or
+Ctrl-D) returns from the REPL. Custom directives are included in `:help` and tab completion.
+
+```rust
+Console::new(services)
+    .history_file("/path/to/private/history")
+    .command("seed", "set a variable", |arg, scope| {
+        let value: i64 = arg.parse().map_err(|_| "expected a number".to_string())?;
+        scope.push("seed", value);
+        Ok(())
+    })
+    .prompt(|scope, continuation| {
+        if continuation {
+            "  ... ".to_string()
+        } else {
+            format!("rhai[{}]> ", scope.len())
+        }
+    })
+    .completions(|line, cursor, start| {
+        let prefix = &line[start..cursor];
+        ["name", "email"].into_iter()
+            .filter(|field| field.starts_with(prefix))
+            .map(|field| (field.to_string(), field.to_string()))
+            .collect()
+    })
+    .run()?;
+```
+
+History is in-memory only unless a file is configured. Configured history includes REPL
+directives and input lines, potentially including secrets; choose a private location and
+manage its permissions and retention. Entries are saved when the REPL exits normally or
+encounters a readline error, not after an abrupt process termination. The parent directory
+must already exist, and history load/save errors are returned to the caller.
+
+Command callbacks receive the arguments and mutable scope; returning an error displays it
+without exiting. Prompt callbacks receive the scope and whether input is being continued.
+Completion callbacks add to built-in candidates and receive the input line, cursor byte offset,
+and replacement-start byte offset. Return `(display, replacement)` pairs; each replacement
+replaces the input between those offsets. The callbacks apply to the interactive REPL only.
 
 ## Logs
 

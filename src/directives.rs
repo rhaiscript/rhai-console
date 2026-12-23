@@ -29,7 +29,19 @@ pub(crate) const QUIT: Directive = Directive {
     description: "exit (or Ctrl-D)",
 };
 
-pub(crate) const ALL: &[Directive] = &[HELP, LOG, QUIT];
+pub(crate) const VARS: Directive = Directive {
+    name: "vars",
+    aliases: &[],
+    description: "list variables in scope",
+};
+
+pub(crate) const CLEAR: Directive = Directive {
+    name: "clear",
+    aliases: &[],
+    description: "clear all variables in scope",
+};
+
+pub(crate) const ALL: &[Directive] = &[HELP, LOG, VARS, CLEAR, QUIT];
 
 #[cfg(test)]
 mod tests {
@@ -58,7 +70,7 @@ mod tests {
 
     #[test]
     fn all_lists_each_directive_once() {
-        assert_eq!(ALL.len(), 3);
+        assert_eq!(ALL.len(), 5);
         assert!(ALL.iter().any(|d| d.name == "help"));
         assert!(ALL.iter().any(|d| d.name == "log"));
         assert!(ALL.iter().any(|d| d.name == "quit"));

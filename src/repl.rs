@@ -7,21 +7,24 @@ use rustyline::highlight::Highlighter;
 use rustyline::{ColorMode, CompletionType, Config, Context, Editor, Helper, Hinter, Validator};
 
 use crate::color::{ColorChoice, Stream, Style};
-use crate::directives::{self, HELP, LOG, QUIT};
+use crate::console::{CompletionCallback, ReplOptions};
+use crate::directives::{self, CLEAR, HELP, LOG, QUIT, VARS};
 use crate::engine::Completions;
 use crate::print;
 use crate::trace;
 use crate::{Error, LogSink, Result};
 
 #[derive(Helper, Hinter, Validator)]
-struct ReplHelper {
+struct ReplHelper<'a> {
     modules: Vec<(String, Vec<String>)>,
     globals: Vec<String>,
     vars: Vec<String>,
     style: Style,
+    commands: Vec<String>,
+    completion: Option<&'a CompletionCallback>,
 }
 
-impl Highlighter for ReplHelper {
+impl Highlighter for ReplHelper<'_> {
     fn highlight_candidate<'c>(
         &self,
         candidate: &'c str,
@@ -31,24 +34,43 @@ impl Highlighter for ReplHelper {
     }
 }
 
-impl ReplHelper {
+impl ReplHelper<'_> {
     fn candidates(&self, line: &str, pos: usize) -> (usize, Vec<(String, String)>) {
-        let start = line[..pos]
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-            .map_or(0, |i| i + 1);
+        let head = &line[..pos];
+        let directive = head.trim_start();
+        let start = if directive.starts_with(':')
+            && directive[1..]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            head.len() - directive.len()
+        } else {
+            head.char_indices()
+                .rev()
+                .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == ':'))
+                .map_or(0, |(i, c)| i + c.len_utf8())
+        };
+        let mut cands = self.builtin_candidates(line, pos, start);
+        if let Some(callback) = self.completion {
+            cands.extend(callback(line, pos, start));
+        }
+        (start, cands)
+    }
+
+    fn builtin_candidates(&self, line: &str, pos: usize, start: usize) -> Vec<(String, String)> {
         let word = &line[start..pos];
 
         if let Some(rest) = word.strip_prefix(':') {
-            let cands = directives::ALL
+            return directives::ALL
                 .iter()
                 .map(|d| d.name)
+                .chain(self.commands.iter().map(String::as_str))
                 .filter(|name| name.starts_with(rest))
                 .map(|name| {
                     let full = format!(":{name}");
                     (full.clone(), full)
                 })
                 .collect();
-            return (start, cands);
         }
 
         if let Some(colon) = word.find(':') {
@@ -69,13 +91,13 @@ impl ReplHelper {
                         .collect()
                 })
                 .unwrap_or_default();
-            return (start, cands);
+            return cands;
         }
 
         if word.is_empty() {
             if let Some(open) = unmatched_open_paren(&line[..start]) {
                 let token = trailing_ident(&line[..open]);
-                return (start, self.signatures_for(token));
+                return self.signatures_for(token);
             }
         }
 
@@ -87,7 +109,7 @@ impl ReplHelper {
             }
         }
         for g in &self.globals {
-            if fn_name(g).starts_with(word) {
+            if !word.is_empty() && fn_name(g).starts_with(word) {
                 cands.push((g.clone(), g.clone()));
             }
         }
@@ -96,11 +118,11 @@ impl ReplHelper {
                 cands.push((v.clone(), v.clone()));
             }
         }
-        (start, cands)
+        cands
     }
 }
 
-impl ReplHelper {
+impl ReplHelper<'_> {
     fn signatures_for(&self, token: &str) -> Vec<(String, String)> {
         if let Some(idx) = token.rfind("::") {
             let ns = &token[..idx];
@@ -144,12 +166,14 @@ fn unmatched_open_paren(head: &str) -> Option<usize> {
 
 fn trailing_ident(s: &str) -> &str {
     let start = s
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == ':'))
+        .map_or(0, |(i, c)| i + c.len_utf8());
     &s[start..]
 }
 
-impl Completer for ReplHelper {
+impl Completer for ReplHelper<'_> {
     type Candidate = Pair;
 
     fn complete(
@@ -175,9 +199,10 @@ pub(crate) fn run(
     intro: Option<&str>,
     help: &str,
     completions: &Completions,
-    color: ColorChoice,
-    logs: Option<&LogSink>,
+    options: &ReplOptions,
 ) -> Result<()> {
+    let color = options.color;
+    let logs = options.logs.as_ref();
     let out_style = color.style_for(Stream::Stdout);
     let err_style = color.style_for(Stream::Stderr);
 
@@ -204,6 +229,8 @@ pub(crate) fn run(
         globals: completions.globals.clone(),
         vars: Vec::new(),
         style: out_style,
+        commands: options.commands.iter().map(|c| c.name.clone()).collect(),
+        completion: options.completion.as_ref(),
     };
     let color_mode = match color {
         ColorChoice::Always => ColorMode::Forced,
@@ -214,9 +241,22 @@ pub(crate) fn run(
         .completion_type(CompletionType::List)
         .color_mode(color_mode)
         .build();
-    let mut rl: Editor<ReplHelper, _> =
+    let mut rl: Editor<ReplHelper<'_>, _> =
         Editor::with_config(config).map_err(|e| Error::Readline(e.to_string()))?;
     rl.set_helper(Some(helper));
+
+    if let Some(path) = &options.history {
+        match rl.load_history(path) {
+            Ok(()) => {}
+            Err(ReadlineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(Error::Readline(format!(
+                    "loading history {}: {e}",
+                    path.display()
+                )))
+            }
+        }
+    }
 
     if let Some(sink) = logs {
         if let Ok(printer) = rl.create_external_printer() {
@@ -227,12 +267,14 @@ pub(crate) fn run(
     let mut scope = rhai::Scope::new();
     let mut buffer = String::new();
 
-    loop {
-        let prompt = out_style.prompt(if buffer.is_empty() {
-            "rhai> "
-        } else {
-            "  ... "
-        });
+    let result = loop {
+        let continuation = !buffer.is_empty();
+        let prompt_text = match &options.prompt {
+            Some(callback) => callback(&scope, continuation),
+            None if continuation => "  ... ".to_string(),
+            None => "rhai> ".to_string(),
+        };
+        let prompt = out_style.prompt(&prompt_text);
         match rl.readline(&prompt) {
             Ok(line) => {
                 if buffer.is_empty() {
@@ -241,11 +283,24 @@ pub(crate) fn run(
                         continue;
                     }
                     if let Some(rest) = trimmed.strip_prefix(':') {
-                        handle_directive(rest, help, logs, out_style, err_style);
+                        if let Err(e) = rl.add_history_entry(&line) {
+                            break Err(Error::Readline(e.to_string()));
+                        }
+                        let quit = handle_directive(
+                            rest, help, logs, out_style, err_style, &mut scope, options,
+                        );
+                        if let Some(h) = rl.helper_mut() {
+                            h.vars = scope.iter().map(|(name, _, _)| name.to_string()).collect();
+                        }
+                        if quit {
+                            break Ok(());
+                        }
                         continue;
                     }
                 }
-                let _ = rl.add_history_entry(&line);
+                if let Err(e) = rl.add_history_entry(&line) {
+                    break Err(Error::Readline(e.to_string()));
+                }
                 buffer.push_str(&line);
                 buffer.push('\n');
 
@@ -253,15 +308,15 @@ pub(crate) fn run(
                     Ok(value) => {
                         print::pretty_styled(&value, out_style);
                         buffer.clear();
-                        if let Some(h) = rl.helper_mut() {
-                            h.vars = scope.iter().map(|(name, _, _)| name.to_string()).collect();
-                        }
                     }
                     Err(e) if is_incomplete(&e) => {}
                     Err(e) => {
                         trace::repl_error_styled(&e, &buffer, err_style);
                         buffer.clear();
                     }
+                }
+                if let Some(h) = rl.helper_mut() {
+                    h.vars = scope.iter().map(|(name, _, _)| name.to_string()).collect();
                 }
             }
             Err(ReadlineError::Interrupted) => {
@@ -270,21 +325,27 @@ pub(crate) fn run(
             }
             Err(ReadlineError::Eof) => {
                 println!();
-                break;
+                break Ok(());
             }
             Err(e) => {
-                if let Some(sink) = logs {
-                    sink.detach();
-                }
-                return Err(Error::Readline(e.to_string()));
+                break Err(Error::Readline(e.to_string()));
             }
         }
-    }
+    };
 
     if let Some(sink) = logs {
         sink.detach();
     }
-    Ok(())
+    if let Some(path) = &options.history {
+        if let Err(e) = rl.append_history(path) {
+            let save_error = format!("saving history {}: {e}", path.display());
+            return Err(Error::Readline(match result {
+                Ok(()) => save_error,
+                Err(original) => format!("{original}; {save_error}"),
+            }));
+        }
+    }
+    result
 }
 
 fn is_incomplete(e: &EvalAltResult) -> bool {
@@ -300,7 +361,9 @@ fn handle_directive(
     logs: Option<&LogSink>,
     out_style: Style,
     err_style: Style,
-) {
+    scope: &mut rhai::Scope<'_>,
+    options: &ReplOptions,
+) -> bool {
     let trimmed = s.trim();
     let (name, arg) = split_directive(trimmed);
 
@@ -317,14 +380,28 @@ fn handle_directive(
                 err_style.error("error")
             ),
         }
-    } else if QUIT.matches(name) {
-        if let Some(sink) = logs {
-            sink.detach();
+    } else if VARS.matches(name) {
+        for (name, constant, value) in scope.iter() {
+            let value = print::format(&value).unwrap_or_else(|| "()".to_string());
+            println!(
+                "{}{} = {}",
+                if constant { "const " } else { "" },
+                name,
+                value
+            );
         }
-        std::process::exit(0);
+    } else if CLEAR.matches(name) {
+        scope.clear();
+    } else if QUIT.matches(name) {
+        return true;
+    } else if let Some(command) = options.commands.iter().find(|c| c.name == name) {
+        if let Err(msg) = (command.callback)(arg, scope) {
+            eprintln!("{}: {msg}", err_style.error("error"));
+        }
     } else {
         eprintln!("unknown directive: :{name}  (try :{})", HELP.name);
     }
+    false
 }
 
 /// Split `log debug` into its directive name and argument.
@@ -340,7 +417,7 @@ mod tests {
     use super::*;
     use rhai::{ParseErrorType, Position};
 
-    fn helper() -> ReplHelper {
+    fn helper() -> ReplHelper<'static> {
         ReplHelper {
             modules: vec![
                 (
@@ -360,6 +437,8 @@ mod tests {
             globals: vec!["help()".to_string()],
             vars: vec!["total".to_string(), "tax".to_string()],
             style: Style::none(),
+            commands: Vec::new(),
+            completion: None,
         }
     }
 
@@ -412,10 +491,10 @@ mod tests {
     }
 
     #[test]
-    fn blank_line_offers_the_full_top_level_list() {
+    fn blank_line_offers_modules_and_variables_without_globals() {
         assert_eq!(
             complete(""),
-            vec!["demo::", "orders::", "math::", "help()", "total", "tax"]
+            vec!["demo::", "orders::", "math::", "total", "tax"]
         );
     }
 
@@ -464,6 +543,9 @@ mod tests {
     fn completes_scope_variables_and_globals_as_callable() {
         assert_eq!(complete("t"), vec!["total", "tax"]);
         assert_eq!(complete("he"), vec!["help()"]);
+        assert_eq!(complete("let x = he"), vec!["help()"]);
+        assert!(!complete("let x = ").contains(&"help()".to_string()));
+        assert!(!complete("model.").contains(&"help()".to_string()));
     }
 
     #[test]
@@ -482,6 +564,35 @@ mod tests {
             cands,
             vec![("demo::get(id: i64)".to_string(), "demo::get(".to_string())]
         );
+    }
+
+    #[test]
+    fn custom_completion_extends_builtins_and_uses_utf8_offsets() {
+        let callback: CompletionCallback = Box::new(|line, pos, start| {
+            assert_eq!(&line[start..pos], "ta");
+            vec![("field: tax".into(), "tax_rate".into())]
+        });
+        let mut h = helper();
+        h.completion = Some(&callback);
+        let line = "😀ta";
+        let (start, cands) = h.candidates(line, line.len());
+        assert_eq!(start, "😀".len());
+        assert_eq!(
+            cands,
+            vec![
+                ("tax".into(), "tax".into()),
+                ("field: tax".into(), "tax_rate".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_commands_complete_with_hyphens() {
+        let mut h = helper();
+        h.commands.push("my-command".into());
+        let (start, cands) = h.candidates("  :my-c", 7);
+        assert_eq!(start, 2);
+        assert_eq!(cands, vec![(":my-command".into(), ":my-command".into())]);
     }
 
     #[test]

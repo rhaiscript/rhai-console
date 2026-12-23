@@ -1,4 +1,8 @@
 use std::io::Write;
+use std::sync::{
+    atomic::{AtomicI64, Ordering},
+    Arc,
+};
 
 use rhai_console::prelude::*;
 use rhai_console::reg;
@@ -60,6 +64,29 @@ fn script_can_access_registered_module() {
         })
         .run_with_args(vec![path]);
     assert!(r.is_ok());
+}
+
+#[test]
+fn configured_engine_is_used_by_scripts() {
+    let mut file = tempfile::Builder::new().suffix(".rhai").tempfile().unwrap();
+    writeln!(file, "capture(answer() + math::double(1));").unwrap();
+    let path = file.path().to_string_lossy().into_owned();
+    let result = Arc::new(AtomicI64::new(0));
+    let captured = Arc::clone(&result);
+    let mut engine = rhai_console::rhai::Engine::new();
+    engine.register_fn("answer", || 42_i64);
+    engine.register_fn("capture", move |value: i64| {
+        captured.store(value, Ordering::SeqCst);
+    });
+
+    Console::new_with_engine((), engine)
+        .module("math", |m: &mut Module, s: ()| {
+            reg!(m, s, "double", |_s, n: i64| Ok::<_, String>(n * 2));
+        })
+        .run_with_args(vec![path])
+        .unwrap();
+
+    assert_eq!(result.load(Ordering::SeqCst), 44);
 }
 
 #[test]
