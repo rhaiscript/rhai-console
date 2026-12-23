@@ -109,6 +109,10 @@ Tab completes module namespaces, functions (with their signatures), and variable
 ![Tab completion listing the functions in the math module with their signatures](docs/screenshots/completion.png)
 
 Global functions such as `help()` are suggested after you begin typing their names.
+Completion signatures omit `&mut` from the first parameter, show the success type of fallible
+functions, map `INT`, `FLOAT`, their configured Rust types, and `&str` to `int`, `float`, and
+`string`, and omit unit returns. Rhai `Array` and `Map` types are displayed as `array` and `map`
+unless the module registers a custom type with the same name.
 
 The available-modules listing in `:help` and `help()` shows each registered function name
 once, plus custom type names marked with `type`. Property accessors, indexers and operators

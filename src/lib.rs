@@ -33,6 +33,7 @@ mod macros;
 pub mod print;
 mod repl;
 mod script;
+mod signature;
 /// Formatting of runtime errors and their tracebacks.
 pub mod trace;
 
