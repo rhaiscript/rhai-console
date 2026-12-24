@@ -25,6 +25,14 @@ struct ReplHelper<'a> {
 }
 
 impl Highlighter for ReplHelper<'_> {
+    fn highlight_prompt<'b, 's: 'b, 'p: 'b>(
+        &'s self,
+        prompt: &'p str,
+        _default: bool,
+    ) -> Cow<'b, str> {
+        Cow::Owned(self.style.prompt(prompt))
+    }
+
     fn highlight_candidate<'c>(
         &self,
         candidate: &'c str,
@@ -274,8 +282,7 @@ pub(crate) fn run(
             None if continuation => "  ... ".to_string(),
             None => "rhai> ".to_string(),
         };
-        let prompt = out_style.prompt(&prompt_text);
-        match rl.readline(&prompt) {
+        match rl.readline(&prompt_text) {
             Ok(line) => {
                 if buffer.is_empty() {
                     let trimmed = line.trim();
@@ -537,6 +544,16 @@ mod tests {
         h.style = Style::new(true);
         let out = h.highlight_candidate("math::add(a: i64)", CompletionType::List);
         assert_eq!(out, "\x1b[36mmath::add\x1b[0m\x1b[2m(a: i64)\x1b[0m");
+    }
+
+    #[test]
+    fn highlight_prompt_applies_prompt_color() {
+        let mut h = helper();
+        h.style = Style::new(true);
+        assert_eq!(
+            h.highlight_prompt("rhai> ", false),
+            "\x1b[36mrhai> \x1b[0m"
+        );
     }
 
     #[test]
