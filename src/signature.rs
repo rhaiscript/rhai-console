@@ -98,33 +98,17 @@ pub(super) fn format_module_listing(
             .modules
             .get(&format!("module_{index}"))
             .ok_or_else(|| Error::Metadata(format!("missing metadata for module {ns}")))?;
-        let names: BTreeSet<(&str, bool)> = metadata
-            .functions
-            .iter()
-            .filter(|f| f.access == rhai::FnAccess::Public)
-            .filter(|f| {
-                f.namespace != rhai::FnNamespace::Global
-                    || !f.has_custom_mutable_receiver(&type_mapper)
-            })
-            .filter(|f| {
-                f.name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    && f.name.bytes().any(|c| c.is_ascii_alphabetic())
-            })
-            .filter(|f| {
-                metadata_engine
-                    .compile_expression(format!("{}()", f.name))
-                    .is_ok()
-            })
-            .map(|f| (f.name.as_str(), false))
-            .chain(
-                metadata
-                    .custom_types
-                    .iter()
-                    .map(|t| (t.display_name.as_str(), true)),
-            )
-            .collect();
+        let names: BTreeSet<(&str, bool)> =
+            qualified_function_names(metadata, &metadata_engine, &type_mapper)
+                .into_iter()
+                .map(|name| (name, false))
+                .chain(
+                    metadata
+                        .custom_types
+                        .iter()
+                        .map(|t| (t.display_name.as_str(), true)),
+                )
+                .collect();
         if names.is_empty() {
             continue;
         }
@@ -140,15 +124,77 @@ pub(super) fn format_module_listing(
     Ok(out)
 }
 
-pub(super) fn module_signatures(module: &Module) -> crate::Result<Vec<String>> {
-    let mut metadata_engine = Engine::new_raw();
-    metadata_engine.register_static_module("module", module.clone().into());
-    let metadata: ModuleMetadata =
-        serde_json::from_str(&metadata_engine.gen_fn_metadata_to_json(false)?)?;
+#[cfg(test)]
+fn module_signatures(module: &Module) -> crate::Result<Vec<String>> {
+    let metadata = module_metadata(module)?;
     let metadata = metadata
         .modules
         .get("module")
         .ok_or_else(|| Error::Metadata("missing module metadata for completions".to_string()))?;
+    module_signatures_with_metadata(module, metadata)
+}
+
+pub(super) fn module_completion_signatures(
+    module: &Module,
+) -> crate::Result<(Vec<String>, Vec<String>)> {
+    let metadata = module_metadata(module)?;
+    let metadata = metadata
+        .modules
+        .get("module")
+        .ok_or_else(|| Error::Metadata("missing module metadata for completions".to_string()))?;
+
+    let compile_engine = Engine::new_raw();
+    let type_mapper = Engine::new_raw();
+    let callable_names = qualified_function_names(metadata, &compile_engine, &type_mapper);
+    let mut method_names = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    for function in &metadata.functions {
+        if function.access != rhai::FnAccess::Public
+            || function.namespace != rhai::FnNamespace::Global
+        {
+            continue;
+        }
+        if let Some(property) = function
+            .name
+            .strip_prefix("get$")
+            .or_else(|| function.name.strip_prefix("set$"))
+        {
+            if is_identifier(property) {
+                members.insert(property.to_string());
+            }
+        } else if function.has_custom_mutable_receiver(&type_mapper)
+            && is_identifier(&function.name)
+        {
+            method_names.insert(function.name.as_str());
+        }
+    }
+
+    let mut functions = Vec::new();
+    for signature in module_signatures_with_metadata(module, metadata)? {
+        let name = signature_name(&signature);
+        if callable_names.contains(name) {
+            functions.push(signature.clone());
+        }
+        if method_names.contains(name) {
+            members.insert(omit_first_parameter(&signature));
+        }
+    }
+
+    Ok((functions, members.into_iter().collect()))
+}
+
+fn module_metadata(module: &Module) -> crate::Result<ModuleMetadata> {
+    let mut metadata_engine = Engine::new_raw();
+    metadata_engine.register_static_module("module", module.clone().into());
+    Ok(serde_json::from_str(
+        &metadata_engine.gen_fn_metadata_to_json(false)?,
+    )?)
+}
+
+fn module_signatures_with_metadata(
+    module: &Module,
+    metadata: &ModuleMetadata,
+) -> crate::Result<Vec<String>> {
     let has_array_type = metadata
         .custom_types
         .iter()
@@ -164,6 +210,38 @@ pub(super) fn module_signatures(module: &Module) -> crate::Result<Vec<String>> {
         .collect();
     sigs.sort();
     Ok(sigs)
+}
+
+fn qualified_function_names<'a>(
+    metadata: &'a ModuleMetadata,
+    compile_engine: &Engine,
+    type_mapper: &Engine,
+) -> BTreeSet<&'a str> {
+    metadata
+        .functions
+        .iter()
+        .filter(|function| function.access == rhai::FnAccess::Public)
+        .filter(|function| {
+            function.namespace != rhai::FnNamespace::Global
+                || !function.has_custom_mutable_receiver(type_mapper)
+        })
+        .filter(|function| is_identifier(&function.name))
+        .filter(|function| {
+            compile_engine
+                .compile_expression(format!("{}()", function.name))
+                .is_ok()
+        })
+        .map(|function| function.name.as_str())
+        .collect()
+}
+
+fn is_identifier(name: &str) -> bool {
+    name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && name.bytes().any(|c| c.is_ascii_alphabetic())
+}
+
+fn signature_name(signature: &str) -> &str {
+    signature.split('(').next().unwrap_or(signature).trim()
 }
 
 #[cfg(test)]
@@ -282,31 +360,8 @@ fn omit_mut_first_parameter(sig: &str, open: usize) -> String {
         return sig.to_string();
     }
 
-    let mut angle = 0_usize;
-    let mut paren = 0_usize;
-    let mut bracket = 0_usize;
-    let mut brace = 0_usize;
     let args = &sig[args_start..close];
-    let args_end = args
-        .char_indices()
-        .find_map(|(index, ch)| {
-            match ch {
-                '<' => angle += 1,
-                '>' if angle > 0 => angle -= 1,
-                '(' => paren += 1,
-                ')' if paren > 0 => paren -= 1,
-                '[' => bracket += 1,
-                ']' if bracket > 0 => bracket -= 1,
-                '{' => brace += 1,
-                '}' if brace > 0 => brace -= 1,
-                ',' if angle == 0 && paren == 0 && bracket == 0 && brace == 0 => {
-                    return Some(index);
-                }
-                _ => {}
-            }
-            None
-        })
-        .unwrap_or(args.len());
+    let args_end = first_parameter_end(args).unwrap_or(args.len());
     let first = &args[..args_end];
     let trimmed = first.trim();
     let display = if let Some(ty) = trimmed.strip_prefix("&mut ") {
@@ -325,6 +380,49 @@ fn omit_mut_first_parameter(sig: &str, open: usize) -> String {
         &args[args_end..],
         &sig[close..]
     )
+}
+
+fn omit_first_parameter(sig: &str) -> String {
+    let Some(open) = sig.find('(') else {
+        return sig.to_string();
+    };
+    let Some(close) = find_close_paren(sig, open) else {
+        return sig.to_string();
+    };
+    let args = &sig[open + 1..close];
+    let Some(first_end) = first_parameter_end(args) else {
+        return format!("{}{}", &sig[..open + 1], &sig[close..]);
+    };
+    format!(
+        "{}{}{}",
+        &sig[..open + 1],
+        &args[first_end + 1..],
+        &sig[close..]
+    )
+}
+
+fn first_parameter_end(args: &str) -> Option<usize> {
+    let mut angle = 0_usize;
+    let mut paren = 0_usize;
+    let mut bracket = 0_usize;
+    let mut brace = 0_usize;
+    args.char_indices().find_map(|(index, ch)| {
+        match ch {
+            '<' => angle += 1,
+            '>' if angle > 0 => angle -= 1,
+            '(' => paren += 1,
+            ')' if paren > 0 => paren -= 1,
+            '[' => bracket += 1,
+            ']' if bracket > 0 => bracket -= 1,
+            '{' => brace += 1,
+            '}' if brace > 0 => brace -= 1,
+            ',' if angle == 0 && paren == 0 && bracket == 0 && brace == 0 => {
+                return Some(index);
+            }
+            _ => {}
+        }
+        None
+    })
 }
 
 fn result_success_type(return_type: &str) -> Option<&str> {
@@ -565,6 +663,54 @@ mod tests {
             module_signatures(&module).unwrap(),
             vec!["use_array(items: Array)", "use_map(items: Map)"]
         );
+    }
+
+    #[test]
+    fn module_completions_match_help_and_separate_dot_members() {
+        #[derive(Clone)]
+        struct Widget(i64);
+
+        let mut module = Module::new();
+        module.set_custom_type::<Widget>("Widget");
+        module.set_native_fn("consume", |_: Widget| Ok(()));
+        module.set_native_fn("internal_mut", |_: &mut Widget| Ok(()));
+        module.set_getter_fn("value", |widget: &mut Widget| Ok(widget.0));
+        module.set_setter_fn("value", |widget: &mut Widget, value: i64| {
+            widget.0 = value;
+            Ok(())
+        });
+        rhai::FuncRegistration::new("refresh")
+            .in_global_namespace()
+            .with_params_info(["widget: &mut Widget", "()"])
+            .set_into_module(&mut module, |_: &mut Widget| ());
+        rhai::FuncRegistration::new("string_length")
+            .in_global_namespace()
+            .with_params_info(["text: &mut String", "()"])
+            .set_into_module(&mut module, |text: &mut String| text.len() as i64);
+
+        let help = format_module_listing(&[("items", module.clone())], Style::none()).unwrap();
+        let help_functions: BTreeSet<_> = help
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("items::"))
+            .collect();
+        let (functions, members) = module_completion_signatures(&module).unwrap();
+        let completion_functions: BTreeSet<_> = functions
+            .iter()
+            .map(|signature| signature_name(signature))
+            .collect();
+
+        assert_eq!(completion_functions, help_functions);
+        assert!(members.contains(&"value".to_string()));
+        assert!(
+            members.contains(&"refresh()".to_string()),
+            "members: {members:?}"
+        );
+        assert!(!members
+            .iter()
+            .any(|member| member.starts_with("string_length")));
+        assert!(!members
+            .iter()
+            .any(|member| member.starts_with("internal_mut")));
     }
 
     #[test]

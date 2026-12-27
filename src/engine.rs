@@ -5,7 +5,7 @@ use rhai::{Engine, Module};
 use crate::color::{ColorChoice, Stream, Style};
 use crate::console::Command;
 use crate::directives;
-use crate::signature::{format_module_listing, module_signatures};
+use crate::signature::{format_module_listing, module_completion_signatures};
 
 pub(crate) type ModuleBuilder<S> = Box<dyn FnOnce(&mut Module, S) + Send>;
 
@@ -13,6 +13,7 @@ pub(crate) type ModuleBuilder<S> = Box<dyn FnOnce(&mut Module, S) + Send>;
 pub(crate) struct Completions {
     pub modules: Vec<(&'static str, Vec<String>)>,
     pub globals: Vec<String>,
+    pub members: Vec<String>,
 }
 
 pub(crate) fn build<S>(
@@ -35,12 +36,19 @@ where
 
     let help = build_help(&modules, intro, color.style_for(Stream::Stdout), commands)?;
 
+    let mut completion_modules = Vec::with_capacity(modules.len());
+    let mut members = Vec::new();
+    for (ns, module) in &modules {
+        let (signatures, module_members) = module_completion_signatures(module)?;
+        completion_modules.push((*ns, signatures));
+        members.extend(module_members);
+    }
+    members.sort();
+    members.dedup();
     let completions = Completions {
-        modules: modules
-            .iter()
-            .map(|(ns, module)| Ok((*ns, module_signatures(module)?)))
-            .collect::<crate::Result<_>>()?,
+        modules: completion_modules,
         globals: vec!["help()".to_string()],
+        members,
     };
 
     for (name, module) in modules {

@@ -18,6 +18,7 @@ use crate::{Error, LogSink, Result};
 struct ReplHelper<'a> {
     modules: Vec<(String, Vec<String>)>,
     globals: Vec<String>,
+    members: Vec<String>,
     vars: Vec<String>,
     style: Style,
     commands: Vec<String>,
@@ -77,6 +78,23 @@ impl ReplHelper<'_> {
                 .map(|name| {
                     let full = format!(":{name}");
                     (full.clone(), full)
+                })
+                .collect();
+        }
+
+        if line[..start].trim_end().ends_with('.') {
+            return self
+                .members
+                .iter()
+                .filter(|member| fn_name(member).starts_with(word))
+                .map(|member| {
+                    let name = fn_name(member);
+                    let replacement = if member.contains('(') {
+                        format!("{name}(")
+                    } else {
+                        name.to_string()
+                    };
+                    (member.clone(), replacement)
                 })
                 .collect();
         }
@@ -235,6 +253,7 @@ pub(crate) fn run(
             .map(|(ns, fns)| (ns.to_string(), fns.clone()))
             .collect(),
         globals: completions.globals.clone(),
+        members: completions.members.clone(),
         vars: Vec::new(),
         style: out_style,
         commands: options.commands.iter().map(|c| c.name.clone()).collect(),
@@ -442,6 +461,7 @@ mod tests {
                 ),
             ],
             globals: vec!["help()".to_string()],
+            members: vec!["value".to_string(), "refresh(amount: int)".to_string()],
             vars: vec!["total".to_string(), "tax".to_string()],
             style: Style::none(),
             commands: Vec::new(),
@@ -550,10 +570,7 @@ mod tests {
     fn highlight_prompt_applies_prompt_color() {
         let mut h = helper();
         h.style = Style::new(true);
-        assert_eq!(
-            h.highlight_prompt("rhai> ", false),
-            "\x1b[36mrhai> \x1b[0m"
-        );
+        assert_eq!(h.highlight_prompt("rhai> ", false), "\x1b[36mrhai> \x1b[0m");
     }
 
     #[test]
@@ -562,7 +579,9 @@ mod tests {
         assert_eq!(complete("he"), vec!["help()"]);
         assert_eq!(complete("let x = he"), vec!["help()"]);
         assert!(!complete("let x = ").contains(&"help()".to_string()));
-        assert!(!complete("model.").contains(&"help()".to_string()));
+        assert_eq!(complete("model."), vec!["value", "refresh("]);
+        assert_eq!(complete("model.va"), vec!["value"]);
+        assert_eq!(display("model.re"), vec!["refresh(amount: int)"]);
     }
 
     #[test]
