@@ -113,7 +113,7 @@ fn format_traceback(
         return None;
     }
 
-    let mut out = format!("{}\n", style.dim("traceback (innermost last):"));
+    let mut out = String::new();
     for frame in frames.iter().rev() {
         let loc = match (frame.position.line(), frame.position.position()) {
             (Some(l), Some(c)) => format!("line {l}:{c}"),

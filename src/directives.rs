@@ -35,13 +35,25 @@ pub(crate) const VARS: Directive = Directive {
     description: "list variables in scope",
 };
 
-pub(crate) const CLEAR: Directive = Directive {
-    name: "clear",
+pub(crate) const CLEAR_VARS: Directive = Directive {
+    name: "clear_vars",
     aliases: &[],
     description: "clear all variables in scope",
 };
 
-pub(crate) const ALL: &[Directive] = &[HELP, LOG, VARS, CLEAR, QUIT];
+pub(crate) const HISTORY: Directive = Directive {
+    name: "history",
+    aliases: &[],
+    description: "show command history",
+};
+
+pub(crate) const CLEAR_HISTORY: Directive = Directive {
+    name: "clear_history",
+    aliases: &[],
+    description: "clear in-memory and saved history",
+};
+
+pub(crate) const ALL: &[Directive] = &[HELP, LOG, VARS, CLEAR_VARS, HISTORY, CLEAR_HISTORY, QUIT];
 
 #[cfg(test)]
 mod tests {
@@ -70,7 +82,7 @@ mod tests {
 
     #[test]
     fn all_lists_each_directive_once() {
-        assert_eq!(ALL.len(), 5);
+        assert_eq!(ALL.len(), 7);
         assert!(ALL.iter().any(|d| d.name == "help"));
         assert!(ALL.iter().any(|d| d.name == "log"));
         assert!(ALL.iter().any(|d| d.name == "quit"));

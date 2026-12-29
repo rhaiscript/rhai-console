@@ -22,6 +22,8 @@ pub(crate) struct ReplOptions {
     pub color: ColorChoice,
     pub logs: Option<LogSink>,
     pub history: Option<PathBuf>,
+    pub history_save_interval: Option<usize>,
+    pub history_max_entries: Option<usize>,
     pub commands: Vec<Command>,
     pub prompt: Option<PromptCallback>,
     pub completion: Option<CompletionCallback>,
@@ -107,9 +109,22 @@ where
     /// Persist interactive history at `path`. History is not saved by default.
     ///
     /// Input may contain secrets. The caller is responsible for selecting a private location.
-    /// Missing files are created on exit when there are entries; other load and save errors are returned.
+    /// Entries are saved periodically and when the REPL exits. Missing files are created
+    /// when needed; other load and save errors are returned.
     pub fn history_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.repl.history = Some(path.into());
+        self
+    }
+
+    /// Save history after this many new entries. Defaults to 10; zero saves only on exit.
+    pub fn history_save_interval(mut self, entries: usize) -> Self {
+        self.repl.history_save_interval = Some(entries);
+        self
+    }
+
+    /// Keep at most this many history entries. Defaults to 100; zero disables history.
+    pub fn history_max_entries(mut self, entries: usize) -> Self {
+        self.repl.history_max_entries = Some(entries);
         self
     }
 

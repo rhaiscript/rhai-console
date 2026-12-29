@@ -24,7 +24,7 @@ fn leaf_with_position_shows_source_line() {
     let source = "let a = 1;\nlet b = 2;\nlet c = 3;";
     let out = format_repl_error(&err, source);
     assert!(out.starts_with("error: boom"));
-    assert!(out.contains("traceback"));
+    assert!(out.contains("in <script> at line 2:5"));
     assert!(out.contains("line 2:5"));
     assert!(out.contains("let b = 2;"));
 }

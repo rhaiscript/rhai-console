@@ -50,7 +50,7 @@ fn commands_scope_prompts_and_history_survive_sessions() {
     let path = dir.path().join("history");
     let first = run_repl(
         &path,
-        ":help\n:seed-value 42\nconst answer = 7;\n:vars\n:clear\n:vars\n:seed-value nope\nlet sum = (\n1 + 1\n);\n:quit\n",
+        ":help\n:seed-value 42\nconst answer = 7;\n:vars\n:clear_vars\n:vars\n:seed-value nope\nlet sum = (\n1 + 1\n);\n:quit\n",
     );
     assert!(first.status.success(), "{first:?}");
     let stdout = String::from_utf8(first.stdout).unwrap();
@@ -70,7 +70,7 @@ fn commands_scope_prompts_and_history_survive_sessions() {
     assert!(stderr.contains("expected a number"), "{stderr}");
     let history = std::fs::read_to_string(&path).unwrap();
     assert!(
-        history.contains(":seed-value 42") && history.contains(":quit"),
+        history.contains("const answer = 7;") && !history.contains(":quit"),
         "{history}"
     );
 
@@ -78,7 +78,7 @@ fn commands_scope_prompts_and_history_survive_sessions() {
     assert!(second.status.success(), "{second:?}");
     let history = std::fs::read_to_string(&path).unwrap();
     assert!(
-        history.contains(":seed-value 42") && history.contains("let other = 7"),
+        history.contains("const answer = 7;") && history.contains("let other = 7"),
         "{history}"
     );
 }

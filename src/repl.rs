@@ -4,13 +4,15 @@ use rhai::{Engine, EvalAltResult, ParseErrorType};
 use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
+use rustyline::history::{History, SearchDirection};
 use rustyline::{ColorMode, CompletionType, Config, Context, Editor, Helper, Hinter, Validator};
 
 use crate::color::{ColorChoice, Stream, Style};
 use crate::console::{CompletionCallback, ReplOptions};
-use crate::directives::{self, CLEAR, HELP, LOG, QUIT, VARS};
+use crate::directives::{self, CLEAR_HISTORY, CLEAR_VARS, HELP, HISTORY, LOG, QUIT, VARS};
 use crate::engine::Completions;
 use crate::print;
+use crate::signature::Member;
 use crate::trace;
 use crate::{Error, LogSink, Result};
 
@@ -18,7 +20,7 @@ use crate::{Error, LogSink, Result};
 struct ReplHelper<'a> {
     modules: Vec<(String, Vec<String>)>,
     globals: Vec<String>,
-    members: Vec<String>,
+    members: Vec<Member>,
     vars: Vec<String>,
     style: Style,
     commands: Vec<String>,
@@ -86,15 +88,20 @@ impl ReplHelper<'_> {
             return self
                 .members
                 .iter()
-                .filter(|member| fn_name(member).starts_with(word))
+                .filter(|member| fn_name(&member.signature).starts_with(word))
                 .map(|member| {
-                    let name = fn_name(member);
-                    let replacement = if member.contains('(') {
+                    let name = fn_name(&member.signature);
+                    let replacement = if member.signature.contains('(') {
                         format!("{name}(")
                     } else {
                         name.to_string()
                     };
-                    (member.clone(), replacement)
+                    let display = format!(
+                        "{}.{}",
+                        member.receiver.as_deref().unwrap_or("?"),
+                        member.signature
+                    );
+                    (display, replacement)
                 })
                 .collect();
         }
@@ -267,6 +274,8 @@ pub(crate) fn run(
     let config = Config::builder()
         .completion_type(CompletionType::List)
         .color_mode(color_mode)
+        .max_history_size(options.history_max_entries.unwrap_or(100))
+        .map_err(|e| Error::Readline(e.to_string()))?
         .build();
     let mut rl: Editor<ReplHelper<'_>, _> =
         Editor::with_config(config).map_err(|e| Error::Readline(e.to_string()))?;
@@ -293,9 +302,16 @@ pub(crate) fn run(
 
     let mut scope = rhai::Scope::new();
     let mut buffer = String::new();
+    let mut separate = false;
+    let mut pending = 0usize;
+    let interval = options.history_save_interval.unwrap_or(10);
 
-    let result = loop {
+    let result = 'repl: loop {
         let continuation = !buffer.is_empty();
+        if separate && !continuation {
+            println!();
+            separate = false;
+        }
         let prompt_text = match &options.prompt {
             Some(callback) => callback(&scope, continuation),
             None if continuation => "  ... ".to_string(),
@@ -303,14 +319,46 @@ pub(crate) fn run(
         };
         match rl.readline(&prompt_text) {
             Ok(line) => {
+                let trimmed = line.trim();
+                if buffer.is_empty() && trimmed.is_empty() {
+                    continue;
+                }
                 if buffer.is_empty() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
+                    separate = true;
                     if let Some(rest) = trimmed.strip_prefix(':') {
-                        if let Err(e) = rl.add_history_entry(&line) {
-                            break Err(Error::Readline(e.to_string()));
+                        let (name, _) = split_directive(rest.trim());
+                        if HISTORY.matches(name) {
+                            let history = rl.history();
+                            for index in 0..history.len() {
+                                match history.get(index, SearchDirection::Forward) {
+                                    Ok(Some(entry)) => println!("{}  {}", index + 1, entry.entry),
+                                    Ok(None) => {}
+                                    Err(e) => break 'repl Err(Error::Readline(e.to_string())),
+                                }
+                            }
+                            continue;
+                        }
+                        if CLEAR_HISTORY.matches(name) {
+                            if let Some(path) = &options.history {
+                                match std::fs::remove_file(path) {
+                                    Ok(()) => {}
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(e) => {
+                                        eprintln!(
+                                            "{}: clearing history {}: {e}",
+                                            err_style.error("error"),
+                                            path.display()
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                            if let Err(e) = rl.clear_history() {
+                                break Err(Error::Readline(e.to_string()));
+                            }
+                            pending = 0;
+                            println!("History cleared.");
+                            continue;
                         }
                         let quit = handle_directive(
                             rest, help, logs, out_style, err_style, &mut scope, options,
@@ -324,8 +372,21 @@ pub(crate) fn run(
                         continue;
                     }
                 }
-                if let Err(e) = rl.add_history_entry(&line) {
-                    break Err(Error::Readline(e.to_string()));
+                match rl.add_history_entry(&line) {
+                    Ok(true) if options.history.is_some() && interval > 0 => pending += 1,
+                    Ok(_) => {}
+                    Err(e) => break Err(Error::Readline(e.to_string())),
+                }
+                if pending >= interval && interval > 0 {
+                    if let Some(path) = &options.history {
+                        if let Err(e) = rl.append_history(path) {
+                            break Err(Error::Readline(format!(
+                                "saving history {}: {e}",
+                                path.display()
+                            )));
+                        }
+                    }
+                    pending = 0;
                 }
                 buffer.push_str(&line);
                 buffer.push('\n');
@@ -416,7 +477,7 @@ fn handle_directive(
                 value
             );
         }
-    } else if CLEAR.matches(name) {
+    } else if CLEAR_VARS.matches(name) {
         scope.clear();
     } else if QUIT.matches(name) {
         return true;
@@ -461,7 +522,16 @@ mod tests {
                 ),
             ],
             globals: vec!["help()".to_string()],
-            members: vec!["value".to_string(), "refresh(amount: int)".to_string()],
+            members: vec![
+                Member {
+                    receiver: None,
+                    signature: "value".to_string(),
+                },
+                Member {
+                    receiver: Some("Widget".to_string()),
+                    signature: "refresh(amount: int)".to_string(),
+                },
+            ],
             vars: vec!["total".to_string(), "tax".to_string()],
             style: Style::none(),
             commands: Vec::new(),
@@ -581,12 +651,13 @@ mod tests {
         assert!(!complete("let x = ").contains(&"help()".to_string()));
         assert_eq!(complete("model."), vec!["value", "refresh("]);
         assert_eq!(complete("model.va"), vec!["value"]);
-        assert_eq!(display("model.re"), vec!["refresh(amount: int)"]);
+        assert_eq!(display("model.re"), vec!["Widget.refresh(amount: int)"]);
+        assert_eq!(display("model.va"), vec!["?.value"]);
     }
 
     #[test]
     fn completes_directives_after_leading_colon() {
-        assert_eq!(complete(":h"), vec![":help"]);
+        assert_eq!(complete(":h"), vec![":help", ":history"]);
         assert_eq!(complete(":q"), vec![":quit"]);
     }
 

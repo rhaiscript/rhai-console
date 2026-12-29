@@ -5,7 +5,7 @@ use rhai::{Engine, Module};
 use crate::color::{ColorChoice, Stream, Style};
 use crate::console::Command;
 use crate::directives;
-use crate::signature::{format_module_listing, module_completion_signatures};
+use crate::signature::{format_module_listing, module_completion_signatures, Member};
 
 pub(crate) type ModuleBuilder<S> = Box<dyn FnOnce(&mut Module, S) + Send>;
 
@@ -13,7 +13,7 @@ pub(crate) type ModuleBuilder<S> = Box<dyn FnOnce(&mut Module, S) + Send>;
 pub(crate) struct Completions {
     pub modules: Vec<(&'static str, Vec<String>)>,
     pub globals: Vec<String>,
-    pub members: Vec<String>,
+    pub members: Vec<Member>,
 }
 
 pub(crate) fn build<S>(
@@ -174,7 +174,7 @@ mod tests {
             },
         ];
         let out = format_directives_block(Style::none(), &commands);
-        assert!(out.find(":clear").unwrap() < out.find(":first").unwrap());
+        assert!(out.find(":clear_vars").unwrap() < out.find(":first").unwrap());
         assert!(out.find(":first").unwrap() < out.find(":second").unwrap());
         assert!(out.find(":second").unwrap() < out.find(":quit").unwrap());
     }

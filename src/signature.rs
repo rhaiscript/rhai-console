@@ -21,12 +21,14 @@ struct ModuleMetadata {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CustomTypeMetadata {
+    type_name: String,
     display_name: String,
 }
 
 #[derive(Deserialize)]
 struct FunctionMetadata {
     name: String,
+    signature: String,
     access: rhai::FnAccess,
     namespace: rhai::FnNamespace,
     #[serde(default)]
@@ -39,7 +41,33 @@ struct ParameterMetadata {
     type_name: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Member {
+    pub receiver: Option<String>,
+    pub signature: String,
+}
+
 impl FunctionMetadata {
+    fn receiver_type(&self, metadata: &ModuleMetadata) -> Option<String> {
+        let name = self.params.first()?.type_name.as_deref()?.trim();
+        let name = name
+            .strip_prefix("&mut ")
+            .or_else(|| name.strip_prefix('&'))
+            .unwrap_or(name)
+            .trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(
+            metadata
+                .custom_types
+                .iter()
+                .find(|ty| ty.type_name == name || ty.display_name == name)
+                .map_or(name, |ty| ty.display_name.as_str())
+                .to_string(),
+        )
+    }
+
     fn has_custom_mutable_receiver(&self, type_mapper: &Engine) -> bool {
         let Some(receiver) = self
             .params
@@ -136,7 +164,7 @@ fn module_signatures(module: &Module) -> crate::Result<Vec<String>> {
 
 pub(super) fn module_completion_signatures(
     module: &Module,
-) -> crate::Result<(Vec<String>, Vec<String>)> {
+) -> crate::Result<(Vec<String>, Vec<Member>)> {
     let metadata = module_metadata(module)?;
     let metadata = metadata
         .modules
@@ -146,8 +174,15 @@ pub(super) fn module_completion_signatures(
     let compile_engine = Engine::new_raw();
     let type_mapper = Engine::new_raw();
     let callable_names = qualified_function_names(metadata, &compile_engine, &type_mapper);
-    let mut method_names = BTreeSet::new();
     let mut members = BTreeSet::new();
+    let has_array_type = metadata
+        .custom_types
+        .iter()
+        .any(|ty| ty.display_name == "Array");
+    let has_map_type = metadata
+        .custom_types
+        .iter()
+        .any(|ty| ty.display_name == "Map");
     for function in &metadata.functions {
         if function.access != rhai::FnAccess::Public
             || function.namespace != rhai::FnNamespace::Global
@@ -160,12 +195,24 @@ pub(super) fn module_completion_signatures(
             .or_else(|| function.name.strip_prefix("set$"))
         {
             if is_identifier(property) {
-                members.insert(property.to_string());
+                members.insert(Member {
+                    receiver: function.receiver_type(metadata),
+                    signature: property.to_string(),
+                });
             }
         } else if function.has_custom_mutable_receiver(&type_mapper)
-            && is_identifier(&function.name)
+            && is_callable_name(&function.name, &compile_engine)
         {
-            method_names.insert(function.name.as_str());
+            let signature = prettify_with_custom_types(
+                &function.signature,
+                has_array_type,
+                has_map_type,
+                &type_mapper,
+            );
+            members.insert(Member {
+                receiver: function.receiver_type(metadata),
+                signature: omit_first_parameter(&signature),
+            });
         }
     }
 
@@ -174,9 +221,6 @@ pub(super) fn module_completion_signatures(
         let name = signature_name(&signature);
         if callable_names.contains(name) {
             functions.push(signature.clone());
-        }
-        if method_names.contains(name) {
-            members.insert(omit_first_parameter(&signature));
         }
     }
 
@@ -225,14 +269,13 @@ fn qualified_function_names<'a>(
             function.namespace != rhai::FnNamespace::Global
                 || !function.has_custom_mutable_receiver(type_mapper)
         })
-        .filter(|function| is_identifier(&function.name))
-        .filter(|function| {
-            compile_engine
-                .compile_expression(format!("{}()", function.name))
-                .is_ok()
-        })
+        .filter(|function| is_callable_name(&function.name, compile_engine))
         .map(|function| function.name.as_str())
         .collect()
+}
+
+fn is_callable_name(name: &str, engine: &Engine) -> bool {
+    is_identifier(name) && engine.compile_expression(format!("{name}()")).is_ok()
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -700,17 +743,23 @@ mod tests {
             .collect();
 
         assert_eq!(completion_functions, help_functions);
-        assert!(members.contains(&"value".to_string()));
+        assert!(members.contains(&Member {
+            receiver: None,
+            signature: "value".to_string(),
+        }));
         assert!(
-            members.contains(&"refresh()".to_string()),
+            members.contains(&Member {
+                receiver: Some("Widget".to_string()),
+                signature: "refresh()".to_string(),
+            }),
             "members: {members:?}"
         );
         assert!(!members
             .iter()
-            .any(|member| member.starts_with("string_length")));
+            .any(|member| member.signature.starts_with("string_length")));
         assert!(!members
             .iter()
-            .any(|member| member.starts_with("internal_mut")));
+            .any(|member| member.signature.starts_with("internal_mut")));
     }
 
     #[test]

@@ -17,7 +17,7 @@ You can find the [crates.io listing here](https://crates.io/crates/rhai-console)
 ## Features
 
 - Interactive REPL with multi-line input and history
-- Tab completion for module namespaces, registered functions (with signatures), and in-scope variables
+- Tab completion for module namespaces, registered functions and members, and in-scope variables
 - Optional persistent history, scope commands, and custom REPL commands, prompts, and completions
 - Run `.rhai` scripts from disk with positional args injected as an `args` array
 - Back traces pointing into the source for runtime error
@@ -108,6 +108,11 @@ Tab completes module namespaces, functions (with their signatures), and variable
 
 ![Tab completion listing the functions in the math module with their signatures](docs/screenshots/completion.png)
 
+After `.`, completion also lists registered global properties and methods with custom mutable
+receivers. Candidates are grouped by receiver type, for example `Widget.refresh()`; `?` denotes
+an unknown type. Selecting a candidate inserts only the member name (and `(` for a method).
+Suggestions are not filtered by the expression's runtime type.
+
 Global functions such as `help()` are suggested after you begin typing their names.
 Completion signatures omit `&mut` from the first parameter, show the success type of fallible
 functions, map `INT`, `FLOAT`, their configured Rust types, and `&str` to `int`, `float`, and
@@ -144,8 +149,9 @@ When a script fails, the error comes with a traceback through each function call
 
 ## REPL customization
 
-`:vars` lists variables and constants in scope; `:clear` removes them all. `:quit` (or
-Ctrl-D) returns from the REPL. Custom directives are included in `:help` and tab completion.
+`:vars` lists variables and constants in scope; `:clear_vars` removes them all. `:history` shows
+the current history and `:clear_history` clears it, including the configured file. `:quit`
+(or Ctrl-D) returns from the REPL. Directives are included in `:help` and tab completion.
 
 ```rust
 Console::new(services)
@@ -172,11 +178,12 @@ Console::new(services)
     .run()?;
 ```
 
-History is in-memory only unless a file is configured. Configured history includes REPL
-directives and input lines, potentially including secrets; choose a private location and
-manage its permissions and retention. Entries are saved when the REPL exits normally or
-encounters a readline error, not after an abrupt process termination. The parent directory
-must already exist, and history load/save errors are returned to the caller.
+History is in-memory only unless a file is configured. It contains input lines, not `:`
+directives, and may contain secrets; choose a private location and manage its permissions.
+By default, history retains 100 entries and saves after every 10 new entries and on exit.
+Use `history_max_entries` and `history_save_interval` to change these limits. An interval
+of zero saves only on exit; a maximum of zero disables history. Abrupt termination can lose
+unsaved entries. The parent directory must exist; load/save errors are returned to the caller.
 
 Command callbacks receive the arguments and mutable scope; returning an error displays it
 without exiting. Prompt callbacks receive the scope and whether input is being continued.
