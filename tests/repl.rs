@@ -9,7 +9,7 @@ fn repl_child() {
         return;
     };
 
-    Console::new(())
+    let mut repl = Console::new(())
         .color(ColorChoice::Never)
         .history_file(history)
         .command("seed-value", "set a variable", |arg, scope| {
@@ -20,16 +20,33 @@ fn repl_child() {
         .prompt(|scope, continuation| {
             println!("PROMPT {} {continuation}", scope.len());
             "test> ".to_string()
-        })
-        .run_with_args(vec![])
-        .unwrap();
+        });
+    if std::env::var_os("RHAI_CONSOLE_TEST_FORMAT").is_some() {
+        repl = repl.result_formatter(|value| {
+            if value.as_int().ok() == Some(99) {
+                Err("formatter failed".to_owned())
+            } else {
+                Ok(format!("formatted: {value:?}"))
+            }
+        });
+    }
+    repl.run_with_args(vec![]).unwrap();
     println!("RETURNED");
 }
 
 fn run_repl(history: &std::path::Path, input: &str) -> Output {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    run_repl_with_formatter(history, input, false)
+}
+
+fn run_repl_with_formatter(history: &std::path::Path, input: &str, formatter: bool) -> Output {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", "repl_child", "--nocapture"])
-        .env("RHAI_CONSOLE_TEST_HISTORY", history)
+        .env("RHAI_CONSOLE_TEST_HISTORY", history);
+    if formatter {
+        command.env("RHAI_CONSOLE_TEST_FORMAT", "1");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -42,6 +59,23 @@ fn run_repl(history: &std::path::Path, input: &str) -> Output {
         .write_all(input.as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn custom_result_formatter_skips_unit_and_reports_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let output =
+        run_repl_with_formatter(&dir.path().join("history"), "42\n()\n99\n7\n:quit\n", true);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stdout.contains("formatted: 42"), "{stdout}");
+    assert!(stdout.contains("formatted: 7"), "{stdout}");
+    assert!(!stdout.contains("formatted: ()"), "{stdout}");
+    assert!(
+        stderr.contains("error formatting result: formatter failed"),
+        "{stderr}"
+    );
 }
 
 #[test]

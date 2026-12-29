@@ -191,6 +191,9 @@ Completion callbacks add to built-in candidates and receive the input line, curs
 and replacement-start byte offset. Return `(display, replacement)` pairs; each replacement
 replaces the input between those offsets. The callbacks apply to the interactive REPL only.
 
+`result_formatter` optionally converts each non-unit REPL result into a string. Return an error
+to display it without exiting. The default is pretty JSON; script output and `:vars` are unaffected.
+
 ## Logs
 
 You keep your own logging setup, format, and filtering; rhai-console only renders the lines. `LogSink` is a plain `std::io::Write` handle. Point your subscriber at it and give the same sink to the console:

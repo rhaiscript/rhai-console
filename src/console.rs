@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use rhai::{Engine, Module, Scope};
+use rhai::{Dynamic, Engine, Module, Scope};
 
 use crate::engine::{self, ModuleBuilder};
 use crate::{cli, directives, ColorChoice, LogSink, Result};
@@ -10,6 +10,8 @@ pub(crate) type CommandCallback =
 pub(crate) type PromptCallback = Box<dyn Fn(&Scope<'_>, bool) -> String + Send + Sync>;
 pub(crate) type CompletionCallback =
     Box<dyn Fn(&str, usize, usize) -> Vec<(String, String)> + Send + Sync>;
+pub(crate) type ResultFormatter =
+    Box<dyn Fn(&Dynamic) -> std::result::Result<String, String> + Send + Sync>;
 
 pub(crate) struct Command {
     pub name: String,
@@ -27,6 +29,7 @@ pub(crate) struct ReplOptions {
     pub commands: Vec<Command>,
     pub prompt: Option<PromptCallback>,
     pub completion: Option<CompletionCallback>,
+    pub result_formatter: Option<ResultFormatter>,
 }
 
 /// Builder for an embedded Rhai console.
@@ -166,6 +169,18 @@ where
         F: Fn(&Scope<'_>, bool) -> String + Send + Sync + 'static,
     {
         self.repl.prompt = Some(Box::new(callback));
+        self
+    }
+
+    /// Format non-unit REPL results. Errors are displayed without exiting the REPL.
+    ///
+    /// By default results are rendered as pretty JSON. This does not affect script output
+    /// or the `:vars` directive.
+    pub fn result_formatter<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(&Dynamic) -> std::result::Result<String, String> + Send + Sync + 'static,
+    {
+        self.repl.result_formatter = Some(Box::new(callback));
         self
     }
 

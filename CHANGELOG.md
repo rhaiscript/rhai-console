@@ -13,6 +13,10 @@ Changes on `engine-config` since commit `041f457`.
 
 # REPL customization
 
+- Added `Console::result_formatter(callback)` to customize non-unit REPL result
+  rendering without changing script output or `:vars`. Formatter errors are
+  displayed and leave the REPL running.
+  ([src/console.rs](src/console.rs), [src/repl.rs](src/repl.rs))
 - Added `Console::command(name, description, callback)` to register a custom
   `:name` directive. The callback receives the argument string and a mutable Rhai
   `Scope`, and returns `Result<(), String>`; an error is displayed without

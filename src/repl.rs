@@ -393,7 +393,19 @@ pub(crate) fn run(
 
                 match engine.eval_with_scope::<rhai::Dynamic>(&mut scope, &buffer) {
                     Ok(value) => {
-                        print::pretty_styled(&value, out_style);
+                        if let Some(format) = &options.result_formatter {
+                            if !value.is_unit() {
+                                match format(&value) {
+                                    Ok(text) => println!("{}", out_style.value(&text)),
+                                    Err(err) => eprintln!(
+                                        "{}",
+                                        err_style.error(&format!("error formatting result: {err}"))
+                                    ),
+                                }
+                            }
+                        } else {
+                            print::pretty_styled(&value, out_style);
+                        }
                         buffer.clear();
                     }
                     Err(e) if is_incomplete(&e) => {}
